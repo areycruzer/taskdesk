@@ -961,7 +961,7 @@ export function InboxList(props: {
         )}
         {(busy || fresh) && <div className="ib-group">{tr("In your mailbox")}</div>}
         {found.far.map(farRow)}
-        {busy && <p className="ib-search-row muted">{tr("Searching your mailbox…")}</p>}
+        {busy && <p className="ib-search-row muted"><Shimmer>{tr("Searching your mailbox…")}</Shimmer></p>}
         {!busy && fresh && !found.far.length && !fresh.errors.length && <p className="ib-search-row muted">{tr("Nothing more in your mailbox.")}</p>}
         {fresh?.errors.map((x) => (
           <p key={x.source} className="ib-search-row ib-sync-err">

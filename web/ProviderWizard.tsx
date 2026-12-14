@@ -550,7 +550,7 @@ function SignInStep({
           <Logo kind={logoKey({ kind: entry.kind, agent: entry.agent })} size={20} />
           <span className="wiz-entry-name">{status?.name ?? tr(entry.label)}</span>
           {verifying ? (
-            <Badge>{tr('Checking…')}</Badge>
+            <Badge><Shimmer>{tr('Checking…')}</Shimmer></Badge>
           ) : status ? (
             <Badge tone={ready ? 'ok' : 'warn'}>{ready ? tr('Ready') : tr('Not ready')}</Badge>
           ) : null}
