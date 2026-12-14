@@ -116,7 +116,8 @@ function libDir(pkg: string): string | null {
 /** The file of a viewer library a page may load (`pdfjs/build/pdf.min.mjs`), or null for anything else. */
 export function libFile(rel: string): string | null {
   const i = rel.indexOf('/');
-  const lib = i > 0 ? LIBS[rel.slice(0, i)] : undefined;
+  const name = i > 0 ? rel.slice(0, i) : '';
+  const lib = name && Object.hasOwn(LIBS, name) ? LIBS[name] : undefined;
   const inner = rel.slice(i + 1);
   if (!lib || !lib.files.test(inner)) return null;
   const dir = libDir(lib.pkg);
@@ -981,8 +982,13 @@ export async function documentPage(kind: string, name: string, buf: Buffer, shim
   try {
     if (kind === 'xlsx') html = xlsxPage(name, buf, shim);
     else if (kind === 'pptx') html = pptxPage(name, buf, shim);
-    else if (kind === 'csv' || kind === 'tsv') html = delimitedPage(name, buf.toString('utf8'), kind === 'tsv' ? '\t' : guessSep(buf.toString('utf8', 0, 4096)), shim);
-    else html = legacyPage(name, shim);
+    else if (kind === 'csv' || kind === 'tsv') {
+      const encoding = buf[0] === 0xff && buf[1] === 0xfe ? 'utf-16le'
+        : buf[0] === 0xfe && buf[1] === 0xff ? 'utf-16be' : 'utf-8';
+      const decoder = new TextDecoder(encoding, { ignoreBOM: true }); // guessSep and delimitedPage already strip the mark.
+      const sep = kind === 'tsv' ? '\t' : guessSep(decoder.decode(buf.subarray(0, 4096)));
+      html = delimitedPage(name, decoder.decode(buf), sep, shim);
+    } else html = legacyPage(name, shim);
   } catch (e) {
     html = failedPage(name, (e as Error).message || String(e), shim);
   }
