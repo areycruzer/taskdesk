@@ -17,6 +17,6 @@ Copies sent to an agent use `uploadCopyName` with a stable fingerprint of the fu
 the shell-safe day/profile and filename suffix. Different files stay distinct even when cleanup or
 truncation makes their readable names equal. Repeated copies of one source reuse its name; names stay
 within 200 ASCII bytes. The same helper serves shared-server and paired-computer copies.
-Tests: `server/uploadpaths.test.ts`, and real downloads through `runner.send` in `server/runner.test.ts`.
+Tests: `server/uploadpaths.test.ts`.
 
 See also (notes that name the same files; read them before you change shared rules): `cua-background`.

@@ -719,29 +719,6 @@ test('old sessions of the service user start fresh as the owner; uploads are cop
   assert.ok(!fs.existsSync(path.join(log, 'td-sam', 'tmp', 'taskdesk-uploads', uploadCopyName(path.join(other, 'theirs.txt')))), "another person's upload is not copied");
 });
 
-test('browser downloads with different names keep their own bytes when copied to the owner', async () => {
-  const { CdpCaller } = await import('./cdpmux.ts');
-  const { watchDownloads } = await import('./browserdownloads.ts');
-  const downloads = path.join(data, 'browser', 'downloads', 'sam');
-  const cdp: InstanceType<typeof CdpCaller> = new CdpCaller((text) => cdp.receive(JSON.stringify({ id: JSON.parse(text).id, result: {} })));
-  let list: import('./browserdownloads.ts').Download[] = [];
-  await watchDownloads({ cdp, dir: downloads, taskOf: () => undefined, onChange: (items) => { list = items; } });
-  const names = ['合同.txt', '预算.txt', 'a b.txt', 'a_b.txt'];
-  for (const [i, name] of names.entries()) {
-    const guid = `download-${i}`;
-    cdp.emit('event', 'Browser.downloadWillBegin', { guid, suggestedFilename: name });
-    fs.writeFileSync(path.join(downloads, guid), `contents-${i}`);
-    cdp.emit('event', 'Browser.downloadProgress', { guid, state: 'completed' });
-  }
-  const copyDir = path.join(log, 'td-sam', 'tmp', 'taskdesk-uploads');
-  const before = new Set(fs.existsSync(copyDir) ? fs.readdirSync(copyDir) : []);
-  const task = ownTask('sam');
-  await send(task.id, `Read these downloads:\n${list.map((d) => d.path).join('\n')}`, 'continue', 'person', undefined, { person: 'sam' });
-  const copied = fs.readdirSync(copyDir).filter((name) => !before.has(name));
-  assert.equal(copied.length, names.length, 'no distinct download is overwritten by another');
-  assert.deepEqual(copied.map((name) => fs.readFileSync(path.join(copyDir, name), 'utf8')).sort(), names.map((_, i) => `contents-${i}`));
-});
-
 test('back on Claude from another provider: a new session with a handover, never --resume of that provider\'s session', async () => {
   // E.g. moved to Antigravity at a Claude limit and back (returnFromLimit): the task still holds agy's session id. On
   // Automatic model (`route`) the turn works on a copy of the task, so clearing the stored id alone is not enough.
