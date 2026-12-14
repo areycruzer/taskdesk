@@ -150,6 +150,7 @@ type TurnOutcome = {
   aborted: boolean;
   /** Codex reported a 401 (signed out) in its event stream: its stderr then holds only transport errors. */
   codexSignedOut?: boolean;
+  placeSetup?: boolean;
   /** The account hit its usage limit: the text Claude Code showed, and when it resets (ms), if known. */
   limit: { text: string; resetsAt: number | null; /** a limit of one model or extra usage only: the account itself is not limited */ partial?: boolean; /** another provider's sign-in expired (not a quota): moves on like a limit */ signedOut?: boolean } | null;
 };
@@ -3127,7 +3128,13 @@ async function acpTurnEnd(task: Task, run: Run, provider: Provider, flavor: AcpF
     }
     const acp = t.acp();
     const text = `${(e as Error).message}${acp.stderr ? ` ${acp.stderr.slice(-300)}` : ''}`;
-    if (ACP_TURN_SIGNED_OUT.test(text)) {
+    const place = placeOf(task);
+    const signedOut = ACP_TURN_SIGNED_OUT.test(text);
+    const missing = /\bexit 127\b|\bspawn .+ ENOENT\b/.test(text);
+    if (isMacPlace(place) && (signedOut || missing)) {
+      run.outcome.placeSetup = true;
+      run.outcome.error = `${provider.name} is not ${signedOut ? 'signed in' : 'installed'} on ${place.name}. Install it and sign in on that computer, then press Resume, or move this task to ${hubName()} (⌘K → Run this task on…).`;
+    } else if (signedOut) {
       // An incognito box holds no sign-in of the person (only Antigravity's copy): an agent there needs its API key.
       const keyOnly = task.incognito && flavor.spec?.keyEnv;
       run.outcome.error = keyOnly ? `${provider.name} is not signed in for this incognito task: its sign-in stays out of the box, so it runs there only with an API key (⇧A → ${provider.name} → API key).` : agySignedOut(provider, ownerName(task));
@@ -3944,6 +3951,13 @@ async function settleTurn(taskId: string, run: Run) {
   if (failure) {
     if (failure.login && onServerClaude) serverTokenRejected(run.account ?? null, task.owner ?? null);
     outcome.limit = { text: failure.text, resetsAt: null };
+  }
+  // Another machine's setup says nothing about the server's account or quota, and moving could leave unpushed work.
+  if (outcome.placeSetup && outcome.error && !outcome.aborted) {
+    crashTries.delete(taskId);
+    addEvent(taskId, { kind: 'error', text: outcome.error });
+    updateTask(taskId, { status: 'input', pending: 'error' });
+    return;
   }
   // Another provider's sign-in expired (Antigravity, Codex): like a quota hit, the task (also a bot's scheduled run)
   // moves on to the next ready provider, Claude first, instead of stopping with an error until the owner signs in.

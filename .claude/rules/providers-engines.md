@@ -44,6 +44,11 @@ On shared servers each ready non-Claude provider account has an immutable source
 To resolve an account without starting a task, call POST /api/providers/:id/select-account with an optional account ID in pin. The service uses this member’s saved /account-order, then eligible owned and shared accounts. It checks grants again after the live provider and limit check. It returns account metadata or null.
 
 The loop command runner checks for Stop before spawning (including after the first Grep probe). Bash and Grep treat a signal exit as a failed tool call and keep partial output. Tests in `server/agentloop.test.ts`.
+
+An ACP agent missing or signed out on a paired computer stops with a setup error naming that
+machine and how to install/sign in there or move the task through Run this task on…. It never marks the server's
+provider as limited or schedules a provider retry. The task stays where it is so unpushed work is not left behind.
+Tests in `server/acpcomputer.test.ts` exercise both failures through the paired-computer channel.
 - Provider keys: `readKey`/`readKeyFor` = `serverSecret` (Fills at once), stored with `storeKeyFor` (the vaults); the `apiKeyHelper` is always `taskdesk secret get NAME`, which reads the vaults at the key's level (`.claude/rules/secrets.md`).
 
 Sign in on the paired computer (server mode): Codex's device-code sign-in, Antigravity's Google sign-in and OpenRouter's PKCE sign-in keep running on the server exactly as above; "Sign in on {computer}" only opens their page in the default browser of the person's paired computer through the computer channel (`server/signinoncomputer.ts`; nothing is copied from the computer, their logins rotate or are pay-per-use keys). Details in the `claude-accounts` note.
