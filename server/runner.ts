@@ -973,7 +973,7 @@ export function withoutFreshCard(cards: FreshRun[] | null | undefined, used: Fre
   return rest.length ? rest : null;
 }
 
-function saveSession(taskId: string, patch: { sessionId?: string; lastUuid?: string | null }) {
+function saveSession(taskId: string, patch: { sessionId?: string; sessionProvider?: string | null; lastUuid?: string | null }) {
   if (!running.get(taskId)?.fresh) return updateTask(taskId, patch);
   const fr = getTask(taskId)?.freshRun;
   if (fr) updateTask(taskId, { freshRun: { ...fr, ...patch } });
@@ -1602,9 +1602,9 @@ async function runTurn(task0: Task, text: string, mode: Mode, by: UserBy, askId?
       const more = [open.trim(), ...kept].filter(Boolean).join('\n\n');
       updateTask(task.id, { freshRun: { ...fr, input: [fr.input, more].filter(Boolean).join('\n\n') } });
     }
-    // The run's session is its own, on this provider: a follow-up (a card's answer) resumes it, also when the task's main
-    // session never ran or ran on another provider.
-    task = { ...task, sessionId: fr.sessionId, sessionProvider: fr.sessionId ? provider.id : null, lastUuid: fr.lastUuid, resumeAt: null, ...(fr.model && provider.kind === 'claude' ? { model: fr.model } : {}) };
+    // The run's session is its own, on the provider that started it: a follow-up (a card's answer) resumes it,
+    // also when the task's main session never ran or ran on another provider.
+    task = { ...task, sessionId: fr.sessionId, sessionProvider: fr.sessionId ? (fr.sessionProvider ?? provider.id) : null, lastUuid: fr.lastUuid, resumeAt: null, ...(fr.model && provider.kind === 'claude' ? { model: fr.model } : {}) };
   } else {
     if (runModel && provider.kind === 'claude') task = { ...task, model: runModel };
     // Messages no session read (a turn that found no usable account, `unreadTurn`): the agent reads them first, e.g. the
@@ -1628,7 +1628,11 @@ async function runTurn(task0: Task, text: string, mode: Mode, by: UserBy, askId?
   const messageBefore = message;
   // A session belongs to one provider. On another one the agent starts a new session with the conversation so far.
   if (fresh) {
-    // its own new session (or the one this run started)
+    if (!removed && task.sessionId && ((task.sessionProvider ?? provider.id) !== provider.id || foreignSession(task.sessionId, engineOf(provider)))) {
+      message = `[Taskdesk: this task moved to ${provider.name} (${task.model || 'default model'}). This is a new session; the conversation so far (oldest first, long parts cut):\n${transcript(task.id, HANDOVER_CHARS, fr.startedAt)}\n]\n\n${message}`;
+      updateTask(task.id, { freshRun: { ...fr, sessionId: null, sessionProvider: null, lastUuid: null } });
+      task = { ...task, sessionId: null, sessionProvider: null, lastUuid: null };
+    }
   } else if (task.lostSession) {
     // The session could not be resumed (afterTurn, SESSION_LOST), or Taskdesk reset it (a rewind or a manual compaction
     // on an engine without native checkpoints): a new session with the conversation so far (after a compaction its summary).
@@ -2164,7 +2168,8 @@ async function readSession(task: Task, run: Run, provider: Provider, q: ReturnTy
     if (m.type === 'system' && m.subtype === 'init') {
       const note = (list: { name: string; status: string }[]) =>
         updateTask(task.id, { mcp: { rule: mcp.rule, limited: !!mcp.servers, servers: list.filter((x) => x.name !== 'taskdesk').map((x) => ({ name: x.name, status: x.status })) } });
-      if (!run.fresh) updateTask(task.id, { sessionProvider: provider.id, sessionPlace: place.id });
+      if (run.fresh) saveSession(task.id, { sessionProvider: provider.id });
+      else updateTask(task.id, { sessionProvider: provider.id, sessionPlace: place.id });
       note(m.mcp_servers);
       // The "/" menu of the reply box (web/slash.ts): the session's commands, skills included, with their texts.
       if (!run.fresh) {
@@ -2746,7 +2751,7 @@ async function runLoopTurn(task: Task, run: Run, provider: Provider, message: st
       }
       // The same provider ran on Claude Code before (the setting changed): the new session hears the conversation.
       if (task.sessionId) message = `[Taskdesk: this task now runs on Taskdesk's own agent loop. This is a new session; the conversation so far (oldest first, long parts cut):\n${transcript(task.id, HANDOVER_CHARS)}\n]\n\n${message}`;
-      if (run.fresh) saveSession(task.id, { sessionId });
+      if (run.fresh) saveSession(task.id, { sessionId, sessionProvider: provider.id });
       else updateTask(task.id, { sessionId, sessionProvider: provider.id, sessionPlace: placeOf(task).id, reportedContext: undefined });
     }
     const tools = await loopTools(task, run);
@@ -2831,7 +2836,7 @@ const ENGINE_TURNS: Record<Engine, (task: Task, run: Run, provider: Provider, me
 function handleCodexEvent(taskId: string, provider: Provider, e: ThreadEvent, outcome: TurnOutcome, toolEvents: Map<string, string>) {
   if (e.type === 'thread.started') {
     if (running.get(taskId)?.fresh) {
-      saveSession(taskId, { sessionId: e.thread_id });
+      saveSession(taskId, { sessionId: e.thread_id, sessionProvider: provider.id });
       return;
     }
     const newSession = getTask(taskId)?.sessionId !== e.thread_id;
@@ -3272,7 +3277,7 @@ async function acpTurn(task: Task, run: Run, provider: Provider, message: string
       sess = await acp.request<AcpSession>('session/new', { cwd, mcpServers, ...meta });
       sessionId = sess.sessionId ?? null;
       if (!sessionId) throw new Error(`${flavor.name} started no session.`);
-      if (run.fresh) saveSession(task.id, { sessionId });
+      if (run.fresh) saveSession(task.id, { sessionId, sessionProvider: provider.id });
       else updateTask(task.id, { sessionId, sessionProvider: provider.id, sessionPlace: placeOf(task).id, reportedContext: undefined });
       if (spec && !incog) message = withInstructions(append, message);
     }
@@ -4099,7 +4104,7 @@ async function settleTurn(taskId: string, run: Run) {
     const lost = SESSION_LOST.test(outcome.error) || images !== null;
     if (lost) {
       const fr = getTask(taskId)?.freshRun;
-      if (run.fresh && fr) updateTask(taskId, { freshRun: { ...fr, sessionId: null, lastUuid: null } });
+      if (run.fresh && fr) updateTask(taskId, { freshRun: { ...fr, sessionId: null, sessionProvider: null, lastUuid: null } });
       else updateTask(taskId, { sessionId: null, lastUuid: null, resumeAt: null, lostSession: true });
     }
     const tries = (crashTries.get(taskId) ?? 0) + 1;

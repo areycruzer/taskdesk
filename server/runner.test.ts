@@ -1205,3 +1205,36 @@ test('toolStats: "+N −M" counts lines as git does; a final newline starts no l
   assert.deepEqual(toolStats('Edit', { file_path: '/p/a.ts', old_string: 'a', new_string: 'a\nb' }), { file: '/p/a.ts', added: 2, removed: 1 });
   assert.deepEqual(toolStats('MultiEdit', { file_path: '/p/a.ts', edits: [{ old_string: 'x\n', new_string: 'y\nz\n' }, { old_string: 'q', new_string: '' }] }), { file: '/p/a.ts', added: 2, removed: 2 });
 });
+
+test('freshRun: moving to another provider starts a new session instead of resuming the old provider session', async () => {
+  fs.writeFileSync(path.join(data, 'providers.json'), JSON.stringify([
+    { id: 'codex-a', kind: 'codex', name: 'Codex A', key: 'OPENAI_API_KEY', models: [''] },
+    { id: 'codex-b', kind: 'codex', name: 'Codex B', key: 'OPENAI_API_KEY', models: [''] },
+  ]));
+  const { writeProviderKey } = await import('./tokenstore.ts');
+  const beforeSecrets = process.env.TASKDESK_SECRETS_DIR;
+  process.env.TASKDESK_SECRETS_DIR = path.join(dir, 'secrets');
+  writeProviderKey('sam', 'OPENAI_API_KEY', 'oa-sam-secret');
+  process.env.TASKDESK_CODEX_SYSTEM_CHECK = process.execPath;
+  const readStdin = path.join(log, 'read-stdin');
+  fs.writeFileSync(readStdin, '');
+  const task = store.createTask({ prompt: 'p', cwd: work, model: '', provider: 'codex-b', owner: 'sam', createdBy: { kind: 'person', person: 'sam' } });
+  const startedAt = Date.now() - 1000;
+  store.addEvent(task.id, { kind: 'user', text: 'original fresh job prompt', by: 'system', mode: 'continue' });
+  store.updateTask(task.id, { freshRun: { jobId: 'j1', sessionId: 'old-codex-a-session', sessionProvider: 'codex-a', lastUuid: null, startedAt } });
+  try {
+    await send(task.id, 'Codex A failed, continue', 'continue', 'system');
+    const args = fs.readFileSync(path.join(log, `${unitForTask(task.id)}.args`), 'utf8');
+    const stdin = fs.readFileSync(path.join(log, `${unitForTask(task.id)}.stdin`), 'utf8');
+    assert.ok(!args.includes('old-codex-a-session'), 'does not resume the previous provider session id');
+    assert.ok(stdin.includes('this task moved to Codex B'), 'hands over the fresh run to the new provider');
+    assert.ok(stdin.includes('original fresh job prompt'), 'includes the fresh run transcript since startedAt');
+  } finally {
+    store.deleteTask(task.id);
+    fs.rmSync(readStdin, { force: true });
+    fs.rmSync(path.join(data, 'providers.json'), { force: true });
+    delete process.env.TASKDESK_CODEX_SYSTEM_CHECK;
+    if (beforeSecrets === undefined) delete process.env.TASKDESK_SECRETS_DIR;
+    else process.env.TASKDESK_SECRETS_DIR = beforeSecrets;
+  }
+});
