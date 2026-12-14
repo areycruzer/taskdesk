@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import { until } from './testuntil.ts';
 import path from 'node:path';
+import { uploadCopyName } from './uploadpaths.ts';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'td-runner-'));
 const data = path.join(dir, 'data');
@@ -714,8 +715,31 @@ test('old sessions of the service user start fresh as the owner; uploads are cop
   await send(task.id, `look at ${path.join(up, 'note.txt')} and ${path.join(other, 'theirs.txt')} please`, 'continue');
   const argv = fs.readFileSync(path.join(log, `${unitForTask(task.id)}.args`), 'utf8');
   assert.ok(!argv.includes('old-session'), 'no --resume of a session the owner cannot read');
-  assert.equal(fs.readFileSync(path.join(log, 'td-sam', 'tmp', 'taskdesk-uploads', '2026-11-19-note.txt'), 'utf8'), 'secret note');
-  assert.ok(!fs.existsSync(path.join(log, 'td-sam', 'tmp', 'taskdesk-uploads', '2026-11-19-theirs.txt')), "another person's upload is not copied");
+  assert.equal(fs.readFileSync(path.join(log, 'td-sam', 'tmp', 'taskdesk-uploads', uploadCopyName(path.join(up, 'note.txt'))), 'utf8'), 'secret note');
+  assert.ok(!fs.existsSync(path.join(log, 'td-sam', 'tmp', 'taskdesk-uploads', uploadCopyName(path.join(other, 'theirs.txt')))), "another person's upload is not copied");
+});
+
+test('browser downloads with different names keep their own bytes when copied to the owner', async () => {
+  const { CdpCaller } = await import('./cdpmux.ts');
+  const { watchDownloads } = await import('./browserdownloads.ts');
+  const downloads = path.join(data, 'browser', 'downloads', 'sam');
+  const cdp: InstanceType<typeof CdpCaller> = new CdpCaller((text) => cdp.receive(JSON.stringify({ id: JSON.parse(text).id, result: {} })));
+  let list: import('./browserdownloads.ts').Download[] = [];
+  await watchDownloads({ cdp, dir: downloads, taskOf: () => undefined, onChange: (items) => { list = items; } });
+  const names = ['合同.txt', '预算.txt', 'a b.txt', 'a_b.txt'];
+  for (const [i, name] of names.entries()) {
+    const guid = `download-${i}`;
+    cdp.emit('event', 'Browser.downloadWillBegin', { guid, suggestedFilename: name });
+    fs.writeFileSync(path.join(downloads, guid), `contents-${i}`);
+    cdp.emit('event', 'Browser.downloadProgress', { guid, state: 'completed' });
+  }
+  const copyDir = path.join(log, 'td-sam', 'tmp', 'taskdesk-uploads');
+  const before = new Set(fs.existsSync(copyDir) ? fs.readdirSync(copyDir) : []);
+  const task = ownTask('sam');
+  await send(task.id, `Read these downloads:\n${list.map((d) => d.path).join('\n')}`, 'continue', 'person', undefined, { person: 'sam' });
+  const copied = fs.readdirSync(copyDir).filter((name) => !before.has(name));
+  assert.equal(copied.length, names.length, 'no distinct download is overwritten by another');
+  assert.deepEqual(copied.map((name) => fs.readFileSync(path.join(copyDir, name), 'utf8')).sort(), names.map((_, i) => `contents-${i}`));
 });
 
 test('back on Claude from another provider: a new session with a handover, never --resume of that provider\'s session', async () => {
@@ -950,7 +974,7 @@ test('an incognito task runs in its box: no Taskdesk prompt, tools or name; Task
   assert.ok(!/report_done|ask_user|Taskdesk|taskdesk|Sam\b/.test(args.slice(7).join('\n').replace(/TASKDESK_|taskdesk-as/g, '')), 'nothing of Taskdesk or the person on the command line');
   assert.ok(!raw.includes(work), 'not the folder of the task on the server');
   assert.ok(!/setting-sources=\w/.test(raw), 'no settings, CLAUDE.md or memory of the person');
-  assert.equal(fs.readFileSync(path.join(log, 'box', 'u1-note.txt'), 'utf8'), 'file text', 'the upload went into the box');
+  assert.equal(fs.readFileSync(path.join(log, 'box', uploadCopyName(path.join(up, 'note.txt'))), 'utf8'), 'file text', 'the upload went into the box');
   assert.equal(fs.readFileSync(path.join(log, `${unit}.secrets`), 'utf8'), 'CLAUDE_CODE_OAUTH_TOKEN=tok-test-123\n');
   // What Taskdesk says by itself: one neutral line in the chat (and so to the agent).
   await send(task.id, 'The Taskdesk service restarted while you were working. Check where you stopped and continue.', 'continue', 'system');
@@ -1116,7 +1140,7 @@ test('uploads are copied to the owner for Codex and Antigravity turns too', asyn
   try {
     const cx = store.createTask({ prompt: 'p', cwd: work, model: '', provider: 'codex-up', owner: 'sam', createdBy: { kind: 'person', person: 'sam' } });
     await send(cx.id, `see ${cxFile} (image #1)`, 'continue');
-    const cxCopied = path.join(log, 'td-sam', 'tmp', 'taskdesk-uploads', '2026-12-11-cx1-shot_1.png');
+    const cxCopied = path.join(log, 'td-sam', 'tmp', 'taskdesk-uploads', uploadCopyName(cxFile));
     assert.equal(fs.readFileSync(cxCopied, 'utf8'), 'codex-img');
     const cxStdin = fs.readFileSync(path.join(log, `${unitForTask(cx.id)}.stdin`), 'utf8');
     assert.ok(cxStdin.includes(cxCopied), 'Codex receives the copied upload path');
@@ -1124,7 +1148,7 @@ test('uploads are copied to the owner for Codex and Antigravity turns too', asyn
 
     const agy = store.createTask({ prompt: 'p', cwd: work, model: 'gemini-4-neon', provider: 'agy-up', owner: 'sam', createdBy: { kind: 'person', person: 'sam' } });
     await send(agy.id, `see ${agyFile} (image #1)`, 'continue');
-    const agyCopied = path.join(log, 'td-sam', 'tmp', 'taskdesk-uploads', '2026-12-11-agy1-shot_2.png');
+    const agyCopied = path.join(log, 'td-sam', 'tmp', 'taskdesk-uploads', uploadCopyName(agyFile));
     assert.equal(fs.readFileSync(agyCopied, 'utf8'), 'agy-img');
   } finally {
     fs.rmSync(readStdin, { force: true });
